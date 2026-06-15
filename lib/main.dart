@@ -15,7 +15,6 @@ Future<void> main() async {
     anonKey:
         'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inh3ZnFqY2l0eXNtcnlzYnJwc3hwIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzI1NDQwMzcsImV4cCI6MjA4ODEyMDAzN30.VR4nQ138QQ7pxLaluv6z64UleHKwh93IVQaj_7RGNTs',
   );
-
   runApp(const MyApp());
 }
 

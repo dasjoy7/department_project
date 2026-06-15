@@ -15,6 +15,8 @@ class RoutineScreen extends StatefulWidget {
 class _RoutineScreenState extends State<RoutineScreen> {
   late int _selectedIndex;
   late ScrollController _dayScrollController;
+  late PageController _pageController;
+
   List<DayRoutine> _routines = RoutineService.emptyWeek();
   List<DayBusRoutine> _busRoutines = BusRoutineService.emptyWeek();
   UserProfileScope? _userScope;
@@ -25,9 +27,9 @@ class _RoutineScreenState extends State<RoutineScreen> {
   void initState() {
     super.initState();
     _dayScrollController = ScrollController();
-    // Mon=1…Sat=6, Sun=7  →  Sun→0, Mon→1…Sat→6
     final wd = DateTime.now().weekday;
     _selectedIndex = wd == 7 ? 0 : wd;
+    _pageController = PageController(initialPage: _selectedIndex);
     _loadRoutines();
     _loadBusRoutines();
   }
@@ -35,22 +37,51 @@ class _RoutineScreenState extends State<RoutineScreen> {
   @override
   void dispose() {
     _dayScrollController.dispose();
+    _pageController.dispose();
     super.dispose();
   }
 
-  DayRoutine get _selectedDayRoutine => _routines.firstWhere(
-    (d) => d.day == _days[_selectedIndex],
-    orElse: () => DayRoutine(day: _days[_selectedIndex], classes: []),
+  DayRoutine _routineForIndex(int index) => _routines.firstWhere(
+    (d) => d.day == _days[index],
+    orElse: () => DayRoutine(day: _days[index], classes: []),
   );
 
-  DayBusRoutine get _selectedDayBusRoutine => _busRoutines.firstWhere(
-    (d) => d.day == _days[_selectedIndex],
+  DayBusRoutine _busRoutineForIndex(int index) => _busRoutines.firstWhere(
+    (d) => d.day == _days[index],
     orElse: () => DayBusRoutine(
-      day: _days[_selectedIndex],
+      day: _days[index],
       startingBuses: const [],
       returningBuses: const [],
     ),
   );
+
+  // Called when user taps a day chip → animate page
+  void _onDayChipTapped(int index) {
+    setState(() => _selectedIndex = index);
+    _pageController.animateToPage(
+      index,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeInOut,
+    );
+    _scrollChipIntoView(index);
+  }
+
+  // Called when page swipe settles → update chip
+  void _onPageChanged(int index) {
+    setState(() => _selectedIndex = index);
+    _scrollChipIntoView(index);
+  }
+
+  // Keeps the selected chip visible in the horizontal scroll
+  void _scrollChipIntoView(int index) {
+    const chipWidth = 80.0;
+    final offset = (index * chipWidth) - chipWidth;
+    _dayScrollController.animateTo(
+      offset.clamp(0.0, _dayScrollController.position.maxScrollExtent),
+      duration: const Duration(milliseconds: 250),
+      curve: Curves.easeOut,
+    );
+  }
 
   Future<void> _loadRoutines() async {
     final supabase = Supabase.instance.client;
@@ -88,9 +119,9 @@ class _RoutineScreenState extends State<RoutineScreen> {
         setState(() => _routines = RoutineService.emptyWeek());
       }
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Routine fetch failed: $error')));
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Routine fetch failed: $error')),
+        );
       }
     }
   }
@@ -116,16 +147,14 @@ class _RoutineScreenState extends State<RoutineScreen> {
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
-    final classes = _selectedDayRoutine.classes;
-    final busRoutine = _selectedDayBusRoutine;
-
-    // Today's index for highlighting the day chip
     final todayWd = DateTime.now().weekday;
     final todayIndex = todayWd == 7 ? 0 : todayWd;
 
     return Scaffold(
       backgroundColor: colorScheme.surface,
       body: CustomScrollView(
+        // Disable CustomScrollView's own scrolling — PageView handles it
+        physics: const NeverScrollableScrollPhysics(),
         slivers: [
           SliverAppBar(
             pinned: true,
@@ -156,59 +185,29 @@ class _RoutineScreenState extends State<RoutineScreen> {
                 selectedIndex: _selectedIndex,
                 todayIndex: todayIndex,
                 scrollController: _dayScrollController,
-                onDaySelected: (i) => setState(() => _selectedIndex = i),
+                onDaySelected: _onDayChipTapped,
               ),
             ),
           ),
-          SliverPadding(
-            padding: const EdgeInsets.all(16),
-            sliver: SliverList(
-              delegate: SliverChildListDelegate([
-                Row(
-                  children: [
-                    Text(
-                      _fullDayName(_days[_selectedIndex]),
-                      style: TextStyle(
-                        fontSize: 18,
-                        fontWeight: FontWeight.w700,
-                        color: colorScheme.onSurface,
-                      ),
-                    ),
-                    const Spacer(),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 3,
-                      ),
-                      decoration: BoxDecoration(
-                        color: colorScheme.primaryContainer,
-                        borderRadius: BorderRadius.circular(20),
-                      ),
-                      child: Text(
-                        '${classes.length} class${classes.length != 1 ? 'es' : ''}',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: colorScheme.onPrimaryContainer,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                if (classes.isEmpty)
-                  _EmptyDayState(day: _fullDayName(_days[_selectedIndex]))
-                else
-                  ...classes.asMap().entries.map(
-                    (e) => _ClassCard(entry: e.value, index: e.key),
-                  ),
-                const SizedBox(height: 18),
-                _BusScheduleSection(
-                  startingBuses: busRoutine.startingBuses,
-                  returningBuses: busRoutine.returningBuses,
-                  day: _fullDayName(_days[_selectedIndex]),
-                ),
-              ]),
+
+          // PageView fills the remaining screen height
+          SliverFillRemaining(
+            child: PageView.builder(
+              controller: _pageController,
+              onPageChanged: _onPageChanged,
+              itemCount: _days.length,
+              itemBuilder: (context, index) {
+                final classes = _routineForIndex(index).classes;
+                final busRoutine = _busRoutineForIndex(index);
+                final dayName = _fullDayName(_days[index]);
+
+                return _DayPage(
+                  dayName: dayName,
+                  classes: classes,
+                  busRoutine: busRoutine,
+                  colorScheme: colorScheme,
+                );
+              },
             ),
           ),
         ],
@@ -227,6 +226,73 @@ class _RoutineScreenState extends State<RoutineScreen> {
       'Sat': 'Saturday',
     };
     return names[abbr] ?? abbr;
+  }
+}
+
+// ── Day Page (one page per day in the PageView) ───────────────────────────────
+
+class _DayPage extends StatelessWidget {
+  final String dayName;
+  final List<ClassEntry> classes;
+  final DayBusRoutine busRoutine;
+  final ColorScheme colorScheme;
+
+  const _DayPage({
+    required this.dayName,
+    required this.classes,
+    required this.busRoutine,
+    required this.colorScheme,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return ListView(
+      padding: const EdgeInsets.all(16),
+      children: [
+        Row(
+          children: [
+            Text(
+              dayName,
+              style: TextStyle(
+                fontSize: 18,
+                fontWeight: FontWeight.w700,
+                color: colorScheme.onSurface,
+              ),
+            ),
+            const Spacer(),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+              decoration: BoxDecoration(
+                color: colorScheme.primaryContainer,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Text(
+                '${classes.length} class${classes.length != 1 ? 'es' : ''}',
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colorScheme.onPrimaryContainer,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 14),
+        if (classes.isEmpty)
+          _EmptyDayState(day: dayName)
+        else
+          ...classes.asMap().entries.map(
+            (e) => _ClassCard(entry: e.value, index: e.key),
+          ),
+        const SizedBox(height: 18),
+        _BusScheduleSection(
+          startingBuses: busRoutine.startingBuses,
+          returningBuses: busRoutine.returningBuses,
+          day: dayName,
+        ),
+        const SizedBox(height: 16),
+      ],
+    );
   }
 }
 
@@ -288,13 +354,11 @@ class _DaySelector extends StatelessWidget {
                       color: isSelected
                           ? colorScheme.primary
                           : colorScheme.onPrimary.withValues(alpha: 0.85),
-                      fontWeight: isSelected
-                          ? FontWeight.w800
-                          : FontWeight.w500,
+                      fontWeight:
+                          isSelected ? FontWeight.w800 : FontWeight.w500,
                       fontSize: 13,
                     ),
                   ),
-                  // Small dot under today's label when not selected
                   if (isToday && !isSelected) ...[
                     const SizedBox(width: 4),
                     Container(
@@ -452,7 +516,7 @@ class _ClassCard extends StatelessWidget {
   }
 }
 
-// ── Empty Day State ───────────────────────────────────────────────────────────
+// ── Bus Schedule Section ──────────────────────────────────────────────────────
 
 class _BusScheduleSection extends StatelessWidget {
   final List<BusEntry> startingBuses;
@@ -579,6 +643,8 @@ class _BusTimeGroup extends StatelessWidget {
     );
   }
 }
+
+// ── Empty Day State ───────────────────────────────────────────────────────────
 
 class _EmptyDayState extends StatelessWidget {
   final String day;

@@ -2,6 +2,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:intl/intl.dart';
+import 'package:package_info_plus/package_info_plus.dart';
+import 'package:url_launcher/url_launcher.dart';
 import 'models.dart';
 import 'event_constants.dart';
 import 'services/bus_routine_service.dart';
@@ -10,6 +12,17 @@ import 'sign_in_page.dart';
 import 'user_profile_scope.dart';
 
 final _supabase = Supabase.instance.client;
+
+class _AppVersionInfo {
+  final String version;
+  final int buildNumber;
+  final String downloadUrl;
+  const _AppVersionInfo({
+    required this.version,
+    required this.buildNumber,
+    required this.downloadUrl,
+  });
+}
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -29,6 +42,10 @@ class _HomeScreenState extends State<HomeScreen> {
   List<DayRoutine> _classRoutines = RoutineService.emptyWeek();
   List<DayBusRoutine> _busRoutines = BusRoutineService.emptyWeek();
 
+  _AppVersionInfo? _availableUpdate;
+  bool _updateDismissed = false;
+  bool _updateDownloading = false;
+
   @override
   void initState() {
     super.initState();
@@ -39,6 +56,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _fetchTodayRoutine();
     _fetchBusRoutines();
     _fetchLatestEvents();
+    _checkForUpdate();
   }
 
   @override
@@ -46,6 +64,61 @@ class _HomeScreenState extends State<HomeScreen> {
     _timer.cancel();
     super.dispose();
   }
+
+
+  Future<void> _checkForUpdate() async {
+    try {
+      final currentBuild = 7;
+
+      final data = await _supabase
+          .from('app_versions')
+          .select()
+          .order('build_number', ascending: false)
+          .limit(1)
+          .maybeSingle();
+
+      if (data == null) return;
+
+      final latestBuild = (data['build_number'] as int?) ?? 0;
+      if (latestBuild > currentBuild && mounted) {
+        setState(() {
+          _availableUpdate = _AppVersionInfo(
+            version: data['version'] as String? ?? '',
+            buildNumber: latestBuild,
+            downloadUrl: data['download_url'] as String? ?? '',
+          );
+          _updateDismissed = false;
+        });
+      }
+    } catch (_) {
+      // Silently ignore — update check is non-critical
+    }
+  }
+
+  Future<void> _launchUpdate(String url) async {
+    if (url.isEmpty) return;
+    setState(() => _updateDownloading = true);
+    try {
+      final uri = Uri.parse(url);
+      final launched = await launchUrl(uri, mode: LaunchMode.externalApplication);
+      if (launched && mounted) {
+        // Give the OS a moment to start the download/install, then dismiss
+        await Future.delayed(const Duration(seconds: 2));
+        if (mounted) {
+          setState(() {
+            _updateDismissed = true;
+            _updateDownloading = false;
+          });
+        }
+      } else {
+        if (mounted) setState(() => _updateDownloading = false);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _updateDownloading = false);
+    }
+  }
+
+  // Data fetching
 
   Future<void> _fetchLatestEvents() async {
     try {
@@ -125,6 +198,8 @@ class _HomeScreenState extends State<HomeScreen> {
     }
   }
 
+  // ── Helpers ───────────────────────────────────────────────────────────────
+
   String get _todayAbbr {
     final wd = _now.weekday; // 1=Mon, 7=Sun
     final idx = wd == 7 ? 0 : wd;
@@ -142,7 +217,6 @@ class _HomeScreenState extends State<HomeScreen> {
         DayBusRoutine(day: _todayAbbr, startingBuses: [], returningBuses: []),
   );
 
-  // ── Class time parsing: "08:50 - 10:00" or "12:40 - 1:50" → 24h ──
   ({DateTime start, DateTime end})? _parseClassTime(String timeStr) {
     try {
       final parts = timeStr.split(RegExp(r'\s*-\s*'));
@@ -152,7 +226,6 @@ class _HomeScreenState extends State<HomeScreen> {
         if (p.length < 2) return null;
         var h = int.parse(p[0]);
         final m = int.parse(p[1]);
-        // Convert 12-hour afternoon times to 24h (1-7 PM → 13-19)
         if (h >= 1 && h <= 7) h += 12;
         return DateTime(_now.year, _now.month, _now.day, h, m);
       }
@@ -174,6 +247,48 @@ class _HomeScreenState extends State<HomeScreen> {
     return _ClassStatus.upcoming;
   }
 
+  Future<void> _refreshData() async {
+    await Future.wait([
+      _fetchTodayRoutine(),
+      _fetchBusRoutines(),
+      _fetchLatestEvents(),
+      _checkForUpdate(),
+    ]);
+  }
+
+  String _dayFullName(String abbr) {
+    const names = {
+      'Sun': 'Sunday',
+      'Mon': 'Monday',
+      'Tue': 'Tuesday',
+      'Wed': 'Wednesday',
+      'Thu': 'Thursday',
+      'Fri': 'Friday',
+      'Sat': 'Saturday',
+    };
+    return names[abbr] ?? abbr;
+  }
+
+  Future<void> _logout() async {
+    try {
+      await _supabase.auth.signOut();
+      if (mounted) {
+        Navigator.pushReplacement(
+          context,
+          MaterialPageRoute(builder: (context) => const SignInPage()),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Logout failed: ${e.toString()}')),
+        );
+      }
+    }
+  }
+
+  // ── Build ─────────────────────────────────────────────────────────────────
+
   @override
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
@@ -184,6 +299,9 @@ class _HomeScreenState extends State<HomeScreen> {
         (metadata?['full_name'] as String?) ??
         (metadata?['name'] as String?) ??
         'User';
+
+    final showUpdateBanner =
+        _availableUpdate != null && !_updateDismissed;
 
     return Scaffold(
       backgroundColor: colorScheme.surface,
@@ -236,6 +354,17 @@ class _HomeScreenState extends State<HomeScreen> {
               padding: const EdgeInsets.all(16),
               sliver: SliverList(
                 delegate: SliverChildListDelegate([
+                  // ── Update Banner ──
+                  if (showUpdateBanner) ...[
+                    _UpdateBanner(
+                      versionInfo: _availableUpdate!,
+                      isDownloading: _updateDownloading,
+                      onUpdate: () => _launchUpdate(_availableUpdate!.downloadUrl),
+                      onDismiss: () => setState(() => _updateDismissed = true),
+                    ),
+                    const SizedBox(height: 20),
+                  ],
+
                   // ── Bus Countdowns ──
                   _SectionHeader(
                     icon: Icons.directions_bus,
@@ -329,44 +458,129 @@ class _HomeScreenState extends State<HomeScreen> {
       ),
     );
   }
+}
 
-  Future<void> _refreshData() async {
-    await Future.wait([
-      _fetchTodayRoutine(),
-      _fetchBusRoutines(),
-      _fetchLatestEvents(),
-    ]);
-  }
+// ── Update Banner ─────────────────────────────────────────────────────────────
 
-  String _dayFullName(String abbr) {
-    const names = {
-      'Sun': 'Sunday',
-      'Mon': 'Monday',
-      'Tue': 'Tuesday',
-      'Wed': 'Wednesday',
-      'Thu': 'Thursday',
-      'Fri': 'Friday',
-      'Sat': 'Saturday',
-    };
-    return names[abbr] ?? abbr;
-  }
+class _UpdateBanner extends StatelessWidget {
+  final _AppVersionInfo versionInfo;
+  final bool isDownloading;
+  final VoidCallback onUpdate;
+  final VoidCallback onDismiss;
 
-  Future<void> _logout() async {
-    try {
-      await _supabase.auth.signOut();
-      if (mounted) {
-        Navigator.pushReplacement(
-          context,
-          MaterialPageRoute(builder: (context) => const SignInPage()),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Logout failed: ${e.toString()}')),
-        );
-      }
-    }
+  const _UpdateBanner({
+    required this.versionInfo,
+    required this.isDownloading,
+    required this.onUpdate,
+    required this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
+
+    // Amber/warning palette that works with Material 3 theming
+    const bannerBg = Color(0xFFFFF8E1);
+    const bannerBorder = Color(0xFFFFE082);
+    const bannerIconBg = Color(0xFFFFF3CD);
+    const bannerAccent = Color(0xFFF57F17);
+    const bannerAccentDark = Color(0xFFE65100);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+      decoration: BoxDecoration(
+        color: bannerBg,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: bannerBorder, width: 1),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 40,
+            height: 40,
+            decoration: BoxDecoration(
+              color: bannerIconBg,
+              borderRadius: BorderRadius.circular(10),
+            ),
+            child: const Icon(
+              Icons.system_update_alt_rounded,
+              color: bannerAccent,
+              size: 22,
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Update Available',
+                  style: TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.w700,
+                    color: bannerAccentDark,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  'Version ${versionInfo.version} is ready to install',
+                  style: const TextStyle(
+                    fontSize: 12,
+                    color: bannerAccent,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          // Dismiss button
+          IconButton(
+            icon: const Icon(Icons.close, size: 18, color: bannerAccent),
+            onPressed: onDismiss,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+            tooltip: 'Dismiss',
+          ),
+          const SizedBox(width: 4),
+          // Update button
+          SizedBox(
+            height: 34,
+            child: isDownloading
+                ? const Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 12),
+                    child: SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2.5,
+                        color: bannerAccent,
+                      ),
+                    ),
+                  )
+                : ElevatedButton.icon(
+                    onPressed: onUpdate,
+                    icon: const Icon(Icons.download_rounded, size: 16),
+                    label: const Text(
+                      'Update',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: bannerAccentDark,
+                      foregroundColor: Colors.white,
+                      elevation: 0,
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 0,
+                      ),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                    ),
+                  ),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -673,7 +887,6 @@ class _HomeEventCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final eventType = event['event_type'] as String? ?? 'Others';
-    // Uses public maps from event_constants.dart
     final accentColor = eventTypeColors[eventType] ?? const Color(0xFF37474F);
     final icon = eventTypeIcons[eventType] ?? Icons.event_note_outlined;
 
